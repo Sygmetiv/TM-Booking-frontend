@@ -2,7 +2,8 @@
 import React from "react";
 import Link from 'next/link';
 import { useRouter } from "next/navigation";
-import { removeToken } from "@/lib/auth";
+import { removeToken, getToken } from "@/lib/auth";
+import { getMyProfile } from "@/lib/api";
 import { usePathname } from "next/navigation";
 import Image from "next/image";
 import MobileBottomNav from '../../components/MobileBottomNav';
@@ -21,6 +22,14 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
       const image = localStorage.getItem('profileImage');
       if (name) setProfileName(name);
       if (image) setProfileImage(image);
+      const token = getToken();
+      if (token) {
+        getMyProfile(token).then(p => {
+          const n = p.display_name || p.username;
+          if (n) { setProfileName(n); localStorage.setItem('profileName', n); }
+          if (p.profile_image) { setProfileImage(p.profile_image); localStorage.setItem('profileImage', p.profile_image); }
+        }).catch(() => { /* keep local values */ });
+      }
     }
   }, []);
 

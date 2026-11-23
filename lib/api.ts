@@ -41,7 +41,16 @@ import axios from 'axios';
 // If not provided, for selected endpoints we will call Next.js API routes as a safe proxy.
 const API_URL = process.env.NEXT_PUBLIC_API_URL; // e.g., https://api.example.com/api
 
-// Update user profile (name, profile image)
+// Get current user profile (username, display_name, profile_image)
+export const getMyProfile = async (token: string) => {
+  if (!API_URL) throw new Error('API base URL not configured');
+  const res = await axios.get(`${API_URL}/users/me`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  return res.data as { id: number; username: string; role: string; display_name: string | null; profile_image: string | null };
+};
+
+// Update user profile (display name, profile image) -- does not change login username
 export const updateProfile = async (data: { name: string; profileImage: string }, token: string) => {
   if (!API_URL) throw new Error('API base URL not configured');
   const res = await axios.put(`${API_URL}/users/profile`, data, {

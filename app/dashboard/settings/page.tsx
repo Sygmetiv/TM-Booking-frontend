@@ -1,6 +1,6 @@
 "use client";
 import React, { useState } from "react";
-import { updateProfile, changePassword } from '@/lib/api';
+import { updateProfile, changePassword, getMyProfile } from '@/lib/api';
 import { getToken } from '@/lib/auth';
 import { MdOutlineEdit } from "react-icons/md";
 import Image from 'next/image';
@@ -17,6 +17,16 @@ export default function SettingsPage() {
       if (storedName) setName(storedName);
       if (storedImage) setProfileImage(storedImage);
     }
+    // Server copy is the source of truth (shared across devices)
+    const token = getToken();
+    if (!token) return;
+    getMyProfile(token).then(p => {
+      const n = p.display_name || p.username;
+      if (n) setName(n);
+      if (p.profile_image) setProfileImage(p.profile_image);
+      localStorage.setItem('profileName', n || '');
+      if (p.profile_image) localStorage.setItem('profileImage', p.profile_image);
+    }).catch(() => { /* keep local values */ });
   }, []);
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
