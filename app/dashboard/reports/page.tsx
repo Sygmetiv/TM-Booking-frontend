@@ -1,5 +1,5 @@
 "use client";
-import React, { useState, useEffect, useRef } from "react";
+import React, { useState, useEffect, useMemo, useRef } from "react";
 import { getToken } from "@/lib/auth";
 import { formatDateDMY } from "@/lib/date";
 import { FiPrinter, FiDownload, FiFilter, FiCalendar, FiTrendingUp, FiPieChart, FiBarChart2, FiTrash2, FiX } from "react-icons/fi";
@@ -81,24 +81,55 @@ interface ReportsData {
   summary: ReportsSummary;
 }
 
+type SortOption = 'booked_asc' | 'booked_desc' | 'event_asc' | 'event_desc';
+
+const SORT_LABELS: Record<SortOption, string> = {
+  booked_asc: 'Booked date: oldest to latest',
+  booked_desc: 'Booked date: latest to oldest',
+  event_asc: 'Event date: oldest to latest',
+  event_desc: 'Event date: latest to oldest',
+};
+
+// Returns a sorted copy. Bookings without the date go last; same-date ties follow the order they were entered.
+const sortBookings = (bookings: Booking[], sort: SortOption): Booking[] => {
+  const direction = sort.endsWith('_asc') ? 1 : -1;
+  const getTime = (b: Booking) => {
+    const value = sort.startsWith('event') ? b.date : b.created_at;
+    return value ? new Date(value).getTime() : NaN;
+  };
+  return [...bookings].sort((a, b) => {
+    const ta = getTime(a);
+    const tb = getTime(b);
+    if (isNaN(ta) !== isNaN(tb)) return isNaN(ta) ? 1 : -1;
+    return direction * ((isNaN(ta) ? 0 : ta - tb) || a.id - b.id);
+  });
+};
+
 export default function ReportsPage() {
   const [loading, setLoading] = useState(true);
   const [data, setData] = useState<ReportsData | null>(null);
   const [fromDate, setFromDate] = useState("");
   const [toDate, setToDate] = useState("");
-  const [bookingDate, setBookingDate] = useState("");
   const [selectedMonth, setSelectedMonth] = useState("");
   const [monthType, setMonthType] = useState<'event' | 'booking'>('booking');
-  const [filterPreset, setFilterPreset] = useState<'all' | 'this_month_booked' | 'this_month_events' | 'custom'>('all');
   const [showFilters, setShowFilters] = useState(false);
+  // Order used for the current view until the user picks one from "Sort by"
+  const [defaultSort, setDefaultSort] = useState<SortOption>('booked_desc');
+  const [chosenSort, setChosenSort] = useState<SortOption | null>(null);
+  const sortOption = chosenSort ?? defaultSort;
   const printRef = useRef<HTMLDivElement>(null);
+
+  // Shared by the on-screen list, Print Report and Export CSV
+  const sortedBookings = useMemo(
+    () => sortBookings(data?.bookings ?? [], sortOption),
+    [data, sortOption]
+  );
 
   const fetchReports = async (
     overrideMonth?: string,
     overrideMonthType?: 'event' | 'booking',
     overrideFrom?: string,
-    overrideTo?: string,
-    overrideBookingDate?: string
+    overrideTo?: string
   ) => {
     setLoading(true);
     const token = getToken();
@@ -111,7 +142,6 @@ export default function ReportsPage() {
     const mType = overrideMonthType !== undefined ? overrideMonthType : monthType;
     const fDate = overrideFrom !== undefined ? overrideFrom : fromDate;
     const tDate = overrideTo !== undefined ? overrideTo : toDate;
-    const bDate = overrideBookingDate !== undefined ? overrideBookingDate : bookingDate;
 
     try {
       const params = new URLSearchParams();
@@ -121,7 +151,6 @@ export default function ReportsPage() {
       }
       if (fDate) params.append("fromDate", fDate);
       if (tDate) params.append("toDate", tDate);
-      if (bDate) params.append("bookingDate", bDate);
 
       const res = await fetch(`${API_URL}/bookings/reports?${params.toString()}`, {
         headers: { Authorization: `Bearer ${token}` },
@@ -129,22 +158,8 @@ export default function ReportsPage() {
 
       if (res.ok) {
         const result = await res.json();
-        // Booked-month filter: calendar order (oldest booked first). Other views: latest booked first.
-        const monthAsc = !!mVal && mType === 'booking';
-        // Event-month filter: calendar order by event date (earliest event first)
-        const eventAsc = !!mVal && mType === 'event';
-        if (Array.isArray(result.bookings)) {
-          result.bookings.sort((a: Booking, b: Booking) => {
-            if (eventAsc) {
-              const ea = a.date ? new Date(a.date).getTime() : 0;
-              const eb = b.date ? new Date(b.date).getTime() : 0;
-              return ea - eb || a.id - b.id;
-            }
-            const ta = a.created_at ? new Date(a.created_at).getTime() : 0;
-            const tb = b.created_at ? new Date(b.created_at).getTime() : 0;
-            return monthAsc ? ta - tb || a.id - b.id : tb - ta || b.id - a.id;
-          });
-        }
+        // Month filters default to calendar order (oldest first). Other views: latest booked first.
+        setDefaultSort(!mVal ? 'booked_desc' : mType === 'event' ? 'event_asc' : 'booked_asc');
         setData(result);
       }
     } catch (err) {
@@ -159,30 +174,7 @@ export default function ReportsPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const handleThisMonthBookedList = () => {
-    const current = getCurrentYearMonth();
-    setSelectedMonth(current);
-    setMonthType('booking');
-    setFromDate('');
-    setToDate('');
-    setBookingDate('');
-    setFilterPreset('this_month_booked');
-    fetchReports(current, 'booking', '', '', '');
-  };
-
-  const handleThisMonthEvents = () => {
-    const current = getCurrentYearMonth();
-    setSelectedMonth(current);
-    setMonthType('event');
-    setFromDate('');
-    setToDate('');
-    setBookingDate('');
-    setFilterPreset('this_month_events');
-    fetchReports(current, 'event', '', '', '');
-  };
-
   const handleApplyFilters = () => {
-    setFilterPreset('custom');
     fetchReports();
     setShowFilters(false);
   };
@@ -192,9 +184,7 @@ export default function ReportsPage() {
     setMonthType('booking');
     setFromDate('');
     setToDate('');
-    setBookingDate('');
-    setFilterPreset('all');
-    fetchReports('', 'booking', '', '', '');
+    fetchReports('', 'booking', '', '');
     setShowFilters(false);
   };
 
@@ -202,9 +192,7 @@ export default function ReportsPage() {
     ? `Month: ${formatMonthLabel(selectedMonth)} (${monthType === 'booking' ? 'Booked List' : 'Events List'})`
     : fromDate || toDate
       ? `Date Range: ${fromDate ? formatDateDMY(fromDate) : 'All'} - ${toDate ? formatDateDMY(toDate) : 'Present'}`
-      : bookingDate
-        ? `Booking Date: ${formatDateDMY(bookingDate)}`
-        : 'All Bookings';
+      : 'All Bookings';
 
   const handlePrint = () => {
     const printContent = printRef.current;
@@ -297,6 +285,7 @@ export default function ReportsPage() {
             <p style="margin-top: 5px; font-weight: bold; color: #1e40af;">
               ${filterDescription}
             </p>
+            <p style="margin-top: 3px;">Sorted by ${SORT_LABELS[sortOption].replace(':', ',').toLowerCase()}</p>
             <p style="margin-top: 3px; color: #888;">Generated on: ${new Date().toLocaleString()}</p>
           </div>
           
@@ -336,7 +325,7 @@ export default function ReportsPage() {
               </tr>
             </thead>
             <tbody>
-              ${data?.bookings.map(b => `
+              ${sortedBookings.map(b => `
                 <tr>
                   <td>${b.created_at ? formatDateDMY(b.created_at) : '-'}</td>
                   <td>${b.customer_name || b.name || '-'}</td>
@@ -369,7 +358,7 @@ export default function ReportsPage() {
   };
 
   const handleExportCSV = () => {
-    if (!data?.bookings.length) return;
+    if (!sortedBookings.length) return;
 
     const headers = [
       "Booked Date",
@@ -383,7 +372,7 @@ export default function ReportsPage() {
       "Remarks"
     ];
 
-    const rows = data.bookings.map(b => [
+    const rows = sortedBookings.map(b => [
       b.created_at ? formatDateDMY(b.created_at) : "",
       b.customer_name || b.name || "",
       b.phone || b.customer_phone || "",
@@ -534,7 +523,7 @@ export default function ReportsPage() {
     );
   }
 
-  const isFilterActive = Boolean(selectedMonth || fromDate || toDate || bookingDate);
+  const isFilterActive = Boolean(selectedMonth || fromDate || toDate);
 
   return (
     <div className="space-y-6">
@@ -579,36 +568,30 @@ export default function ReportsPage() {
         </span>
 
         <button
-          onClick={handleThisMonthBookedList}
-          className={`flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold transition-all ${filterPreset === 'this_month_booked'
-            ? 'bg-gradient-to-r from-blue-600 to-indigo-600 text-white shadow-md shadow-blue-200 ring-2 ring-blue-500/20'
-            : 'bg-gray-100 text-gray-700 hover:bg-gray-200'
-            }`}
-        >
-          <FiCalendar className="w-3.5 h-3.5" />
-          This Month Booked List
-        </button>
-
-        <button
-          onClick={handleThisMonthEvents}
-          className={`flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold transition-all ${filterPreset === 'this_month_events'
-            ? 'bg-gradient-to-r from-blue-600 to-indigo-600 text-white shadow-md shadow-blue-200 ring-2 ring-blue-500/20'
-            : 'bg-gray-100 text-gray-700 hover:bg-gray-200'
-            }`}
-        >
-          <FiCalendar className="w-3.5 h-3.5" />
-          This Month Events
-        </button>
-
-        <button
           onClick={handleClearFilters}
-          className={`flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold transition-all ${filterPreset === 'all' && !isFilterActive
+          className={`flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold transition-all ${!isFilterActive
             ? 'bg-gray-900 text-white shadow-sm'
             : 'bg-gray-100 text-gray-600 hover:bg-gray-200'
             }`}
         >
           All Time
         </button>
+
+        <div className="flex flex-col sm:flex-row sm:items-center gap-2 w-full sm:w-auto sm:ml-auto">
+          <label htmlFor="report-sort" className="text-xs font-bold uppercase tracking-wider text-gray-400 whitespace-nowrap px-2 sm:px-0">
+            Sort by:
+          </label>
+          <select
+            id="report-sort"
+            value={sortOption}
+            onChange={(e) => setChosenSort(e.target.value as SortOption)}
+            className="w-full sm:w-auto border border-gray-300 rounded-lg px-3 py-2 text-sm text-gray-700 focus:ring-2 focus:ring-blue-200 focus:border-blue-400 outline-none bg-white font-medium"
+          >
+            {(Object.keys(SORT_LABELS) as SortOption[]).map((option) => (
+              <option key={option} value={option}>{SORT_LABELS[option]}</option>
+            ))}
+          </select>
+        </div>
       </div>
 
       {/* Active Filter Context Banner */}
@@ -626,7 +609,6 @@ export default function ReportsPage() {
               ) : (
                 <>
                   {fromDate || toDate ? `Event Date: ${fromDate ? formatDateDMY(fromDate) : 'All'} to ${toDate ? formatDateDMY(toDate) : 'Present'}` : ''}
-                  {bookingDate ? `${fromDate || toDate ? ' • ' : ''}Booking Date: ${formatDateDMY(bookingDate)}` : ''}
                 </>
               )}
               {data?.bookings ? ` (${data.bookings.length} ${data.bookings.length === 1 ? 'booking' : 'bookings'} found)` : ''}
@@ -699,7 +681,6 @@ export default function ReportsPage() {
                     if (e.target.value) {
                       setFromDate('');
                       setToDate('');
-                      setBookingDate('');
                     }
                   }}
                   className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm text-gray-700 focus:ring-2 focus:ring-blue-200 focus:border-blue-400 outline-none bg-white font-medium"
@@ -724,7 +705,7 @@ export default function ReportsPage() {
             <label className="text-xs font-extrabold uppercase text-gray-400 tracking-wider">
               Specific Date Filters
             </label>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
                 <label className="block text-xs font-semibold text-gray-700 mb-1">From Date (Event)</label>
                 <input
@@ -744,18 +725,6 @@ export default function ReportsPage() {
                   value={toDate}
                   onChange={(e) => {
                     setToDate(e.target.value);
-                    if (e.target.value) setSelectedMonth('');
-                  }}
-                  className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm text-gray-700 focus:ring-2 focus:ring-blue-200 focus:border-blue-400 outline-none"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-gray-700 mb-1">Booking Creation Date</label>
-                <input
-                  type="date"
-                  value={bookingDate}
-                  onChange={(e) => {
-                    setBookingDate(e.target.value);
                     if (e.target.value) setSelectedMonth('');
                   }}
                   className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm text-gray-700 focus:ring-2 focus:ring-blue-200 focus:border-blue-400 outline-none"
@@ -900,7 +869,7 @@ export default function ReportsPage() {
                     </td>
                   </tr>
                 )}
-                {data?.bookings.map((booking) => (
+                {sortedBookings.map((booking) => (
                   <tr key={booking.id} className="hover:bg-blue-50/30 transition-colors group">
                     <td className="py-4 px-6 text-gray-900 font-semibold whitespace-nowrap">
                       {booking.created_at ? formatDateDMY(booking.created_at) : '-'}
@@ -965,7 +934,7 @@ export default function ReportsPage() {
                 <p>No bookings found.</p>
               </div>
             )}
-            {data?.bookings.map((booking) => (
+            {sortedBookings.map((booking) => (
               <div key={booking.id} className="p-4 bg-white border border-gray-100 hover:bg-gray-50/50 transition-colors rounded-xl shadow-sm">
                 <div className="flex justify-between items-start mb-4">
                   <div>
